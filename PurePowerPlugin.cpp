@@ -1,4 +1,5 @@
 #include <windows.h>
+#include <atomic>
 #include <cmath>
 #include <cstdlib>
 #include <cwchar>
@@ -296,25 +297,35 @@ namespace PurePower
         long long m_lastCounter{};
     };
 
-    class PowerItem : public IPluginItem
+    class ReadingItem : public IPluginItem
     {
     public:
-        PowerItem(const wchar_t* id, const wchar_t* name, const wchar_t* label,
-            EnergyHistory& history)
-            : m_id(id), m_name(name), m_label(label), m_value(L"N/A"), m_sample(L"000.0 W"),
-              m_history(history)
+        ReadingItem(const wchar_t* id, const wchar_t* name, const wchar_t* label,
+            EnergyHistory& history, bool isEnergy = false)
+            : m_id(id), m_name(name), m_label(label), m_history(history), m_isEnergy(isEnergy)
         {
         }
 
-        const wchar_t* GetItemName() const override { return m_name.c_str(); }
-        const wchar_t* GetItemId() const override { return m_id.c_str(); }
-        const wchar_t* GetItemLableText() const override { return m_label.c_str(); }
-        const wchar_t* GetItemValueText() const override { return m_value.c_str(); }
-        const wchar_t* GetItemValueSampleText() const override { return m_sample.c_str(); }
+        const wchar_t* GetItemName() const override { return m_name; }
+        const wchar_t* GetItemId() const override { return m_id; }
+        const wchar_t* GetItemLableText() const override { return m_label; }
+        const wchar_t* GetItemValueSampleText() const override
+        {
+            return m_isEnergy ? L"00.0000 kWh" : L"000.0 W";
+        }
+
+        const wchar_t* GetItemValueText() const override
+        {
+            const double value = m_value.load(std::memory_order_relaxed);
+            if (value < 0)
+                return m_isEnergy ? L"—" : L"N/A";
+            swprintf_s(m_text, m_isEnergy ? L"%.4f kWh" : L"%.1f W", value);
+            return m_text;
+        }
 
         int OnMouseEvent(MouseEventType type, int, int, void* hWnd, int) override
         {
-            if (type != MT_RCLICKED)
+            if (type != MT_RCLICKED && !(m_isEnergy && type == MT_LCLICKED))
                 return 0;
             ShowEnergyWindow(static_cast<HWND>(hWnd), m_history);
             return 1;
@@ -322,23 +333,17 @@ namespace PurePower
 
         void Set(double value, bool valid)
         {
-            if (!valid)
-            {
-                m_value = L"N/A";
-                return;
-            }
-            wchar_t text[64]{};
-            swprintf_s(text, L"%.1f W", value);
-            m_value = text;
+            m_value.store(valid ? value : -1.0, std::memory_order_relaxed);
         }
 
     private:
-        std::wstring m_id;
-        std::wstring m_name;
-        std::wstring m_label;
-        std::wstring m_value;
-        std::wstring m_sample;
+        const wchar_t* m_id;
+        const wchar_t* m_name;
+        const wchar_t* m_label;
         EnergyHistory& m_history;
+        bool m_isEnergy;
+        std::atomic<double> m_value{-1.0};
+        mutable wchar_t m_text[32]{};
     };
 
     class PowerPlugin : public ITMPlugin
@@ -356,6 +361,7 @@ namespace PurePower
         {
             if (index == 0) return &m_cpuItem;
             if (index == 1) return &m_gpuItem;
+            if (index == 2) return &m_todayItem;
             return nullptr;
         }
 
@@ -369,7 +375,16 @@ namespace PurePower
             m_cpuItem.Set(cpu, cpuOk);
             m_gpuItem.Set(gpu, gpuOk);
             Publish(cpu, gpu, cpuOk, gpuOk);
-            m_history.Record(CurrentTime(), cpu, gpu, cpuCoversPreviousTick, gpuOk);
+            const auto now = CurrentTime();
+            m_history.Record(now, cpu, gpu, cpuCoversPreviousTick, gpuOk);
+            const auto tick = GetTickCount64();
+            if (!m_nextTodayRefresh || tick >= m_nextTodayRefresh)
+            {
+                const auto today = m_history.Query(GetEnergyRange(EnergyPeriod::Today, now));
+                m_todayItem.Set(today.cpuKwh + today.gpuKwh,
+                    today.cpuMilliseconds > 0 || today.gpuMilliseconds > 0);
+                m_nextTodayRefresh = tick + 10'000;
+            }
         }
 
         const wchar_t* GetInfo(PluginInfoIndex index) override
@@ -377,10 +392,10 @@ namespace PurePower
             switch (index)
             {
             case TMI_NAME: return L"Pure CPU/GPU Power";
-            case TMI_DESCRIPTION: return L"CPU/GPU 功耗和历史用电量，右键功耗项目打开统计。";
+            case TMI_DESCRIPTION: return L"CPU/GPU 功耗和用电量。任务栏显示设置可勾选「今日用电」。";
             case TMI_AUTHOR: return L"Codex";
             case TMI_COPYRIGHT: return L"Copyright (C) 2026";
-            case TMI_VERSION: return L"2.0.0";
+            case TMI_VERSION: return L"2.0.1";
             case TMI_URL: return L"https://github.com/sorry-every/TrafficMonitor-Power-Monitor-Plugin";
             default: return L"";
             }
@@ -392,6 +407,9 @@ namespace PurePower
             m_tooltip += m_cpuItem.GetItemValueText();
             m_tooltip += L"\r\nGPU (AMD ADL): ";
             m_tooltip += m_gpuItem.GetItemValueText();
+            m_tooltip += L"\r\n今日用电: ";
+            m_tooltip += m_todayItem.GetItemValueText();
+            m_tooltip += L"\r\n点击「今日用电」打开历史统计";
             return m_tooltip.c_str();
         }
 
@@ -430,11 +448,13 @@ namespace PurePower
         IntelRaplReader m_cpu;
         AmdAdlReader m_gpu;
         EnergyHistory m_history;
-        PowerItem m_cpuItem{ L"PurePowerPlugin.CpuPower", L"CPU Power", L"CPU: ", m_history };
-        PowerItem m_gpuItem{ L"PurePowerPlugin.GpuPower", L"GPU Power", L"GPU: ", m_history };
+        ReadingItem m_cpuItem{ L"PurePowerPlugin.CpuPower", L"CPU Power", L"CPU: ", m_history };
+        ReadingItem m_gpuItem{ L"PurePowerPlugin.GpuPower", L"GPU Power", L"GPU: ", m_history };
+        ReadingItem m_todayItem{ L"PurePowerPlugin.TodayEnergy", L"今日用电", L"今日用电: ", m_history, true };
         std::wstring m_tooltip;
         HANDLE m_mapping{};
         StatusBlock* m_status{};
+        ULONGLONG m_nextTodayRefresh{};
     };
 
     PowerPlugin g_plugin;

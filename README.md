@@ -6,7 +6,7 @@
 
 - CPU 功耗：Intel RAPL Package Energy，适用于 Intel 处理器。
 - GPU 功耗：AMD ADL/PMLog，适用于 AMD Radeon 显卡。
-- 通过 TrafficMonitor 插件接口提供两个显示项目：`CPU Power`、`GPU Power`。
+- 通过 TrafficMonitor 插件接口提供 `CPU Power`、`GPU Power` 和「今日用电」三个显示项目。
 - 自动记录 CPU、GPU 的用电量。在功耗项目上右键可查看分项和合计（kWh），也可按时间段筛选。
 - 插件为单个 x64 DLL，不修改 `TrafficMonitor.exe`、`OpenHardwareMonitorApi.dll` 或 `LibreHardwareMonitorLib.dll`。
 - 不需要安装 AIDA64、HWiNFO 等外部监控软件。
@@ -25,13 +25,13 @@
 1. 退出 TrafficMonitor。
 2. 将 `plugins/PurePower.dll` 复制到 TrafficMonitor 安装目录的 `plugins` 文件夹。
 3. 启动 TrafficMonitor。
-4. 在“选项设置 → 显示项目/显示文本”中加入 `CPU Power` 和 `GPU Power`。
+4. 右键点击 Windows 任务栏里 TrafficMonitor 显示的读数，打开「显示设置」，勾选「今日用电」。如需分别显示实时功耗，也可勾选 `CPU Power` 和 `GPU Power`。
 
 使用官方 V1.86 x64 发行包时，插件只需要这一个 DLL。CPU RAPL 读取要求 TrafficMonitor 自身的“硬件监控”功能已开启，并且主程序能够正常初始化其硬件监控通道。
 
 ## 查看用电量
 
-在 TrafficMonitor 的主窗口或任务栏显示区域，右键点击 `CPU Power` 或 `GPU Power`，打开用电量统计窗口。
+任务栏的「今日用电」显示当前自然日已记录的用电量。左键或右键点击它可打开历史统计。也可在 TrafficMonitor 的主窗口或任务栏显示区域右键点击 `CPU Power` 或 `GPU Power`。
 
 - **5小时、12小时、24小时**以查询时刻为终点，向前计算对应的时长。
 - **今天、本周、本月**从本地日历的起点统计到查询时刻。自然周从周一零点开始，自然月从月初零点开始。**上周、上月**分别查询完整的上一自然周、上一自然月。
