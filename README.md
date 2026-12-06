@@ -7,6 +7,7 @@
 - CPU 功耗：Intel RAPL Package Energy，适用于 Intel 处理器。
 - GPU 功耗：AMD ADL/PMLog，适用于 AMD Radeon 显卡。
 - 通过 TrafficMonitor 插件接口提供两个显示项目：`CPU Power`、`GPU Power`。
+- 自动记录 CPU、GPU 的用电量。在功耗项目上右键可查看分项和合计（kWh），也可按时间段筛选。
 - 插件为单个 x64 DLL，不修改 `TrafficMonitor.exe`、`OpenHardwareMonitorApi.dll` 或 `LibreHardwareMonitorLib.dll`。
 - 不需要安装 AIDA64、HWiNFO 等外部监控软件。
 
@@ -28,6 +29,17 @@
 
 使用官方 V1.86 x64 发行包时，插件只需要这一个 DLL。CPU RAPL 读取要求 TrafficMonitor 自身的“硬件监控”功能已开启，并且主程序能够正常初始化其硬件监控通道。
 
+## 查看用电量
+
+在 TrafficMonitor 的主窗口或任务栏显示区域，右键点击 `CPU Power` 或 `GPU Power`，打开用电量统计窗口。
+
+- **5小时、12小时、24小时**以查询时刻为终点，向前计算对应的时长。
+- **今天、本周、本月**从本地日历的起点统计到查询时刻。自然周从周一零点开始，自然月从月初零点开始。**上周、上月**分别查询完整的上一自然周、上一自然月。
+- 使用**自定义时间**可选择起止日期和时间（精确到分钟）。开始时刻计入，结束时刻为区间上界。
+- 统计窗口显示 CPU、GPU 各自的用电量和有效采样时长。合计只包含这两个传感器实际记录的用电量。TrafficMonitor 退出、系统休眠或传感器不可用期间可能缺少采样。
+
+历史从新版插件首次运行后开始积累，保存在 TrafficMonitor 配置目录的 `plugins` 子目录中。插件按分钟汇总。查询边界截断某分钟的采样记录时，按该分钟内采样时段的重叠比例估算。
+
 ## 卸载
 
 退出 TrafficMonitor 后删除 `plugins/PurePower.dll`，再从显示项目中移除对应项目即可。卸载不需要恢复或替换 TrafficMonitor 的任何核心文件。
@@ -41,6 +53,13 @@ build.cmd
 ```
 
 生成文件为 `plugins/PurePower.dll`。
+
+在同一个命令行中可以运行用电量回归测试。
+
+```bat
+cl /nologo /std:c++17 /EHsc /utf-8 /W4 /MD tests\EnergyHistoryTests.cpp EnergyHistory.cpp /Fo:build\ /Fe:build\EnergyHistoryTests.exe
+build\EnergyHistoryTests.exe build
+```
 
 插件通过反射调用 TrafficMonitor 已加载的 LibreHardwareMonitor Ring0 读取入口来获取 Intel RAPL 数据；这样可以复用主程序已经打开的驱动句柄，不重复安装驱动。AMD GPU 功耗则通过显卡驱动提供的 ADL 接口读取。
 

@@ -5,6 +5,8 @@
 #include <string>
 
 #include "include\PluginInterface.h"
+#include "EnergyHistory.h"
+#include "EnergyWindow.h"
 
 #using <System.dll>
 
@@ -231,8 +233,11 @@ namespace PurePower
     class IntelRaplReader
     {
     public:
-        bool Read(double& watts)
+        bool Read(double& watts, bool& coversPreviousTick)
         {
+            const bool previousTickRead = m_previousTickRead;
+            m_previousTickRead = false;
+            coversPreviousTick = false;
             unsigned int eax = 0;
             unsigned int edx = 0;
             if (!m_unitReady)
@@ -248,6 +253,7 @@ namespace PurePower
 
             if (!ManagedBridge::Ring0Bridge::ReadMsr(0x611, eax, edx))
                 return false;
+            m_previousTickRead = true;
 
             LARGE_INTEGER now{};
             LARGE_INTEGER frequency{};
@@ -275,12 +281,16 @@ namespace PurePower
             if (!std::isfinite(value) || value <= 0.0 || value >= 1000.0)
                 return false;
             watts = value;
+            // A successful read can span a missed poll. Keep displaying its average,
+            // but only use it for history if it describes the last poll interval.
+            coversPreviousTick = previousTickRead;
             return true;
         }
 
     private:
         bool m_unitReady{};
         bool m_hasSample{};
+        bool m_previousTickRead{};
         double m_energyUnit{};
         unsigned int m_lastEnergy{};
         long long m_lastCounter{};
@@ -289,8 +299,10 @@ namespace PurePower
     class PowerItem : public IPluginItem
     {
     public:
-        PowerItem(const wchar_t* id, const wchar_t* name, const wchar_t* label)
-            : m_id(id), m_name(name), m_label(label), m_value(L"N/A"), m_sample(L"000.0 W")
+        PowerItem(const wchar_t* id, const wchar_t* name, const wchar_t* label,
+            EnergyHistory& history)
+            : m_id(id), m_name(name), m_label(label), m_value(L"N/A"), m_sample(L"000.0 W"),
+              m_history(history)
         {
         }
 
@@ -299,6 +311,14 @@ namespace PurePower
         const wchar_t* GetItemLableText() const override { return m_label.c_str(); }
         const wchar_t* GetItemValueText() const override { return m_value.c_str(); }
         const wchar_t* GetItemValueSampleText() const override { return m_sample.c_str(); }
+
+        int OnMouseEvent(MouseEventType type, int, int, void* hWnd, int) override
+        {
+            if (type != MT_RCLICKED)
+                return 0;
+            ShowEnergyWindow(static_cast<HWND>(hWnd), m_history);
+            return 1;
+        }
 
         void Set(double value, bool valid)
         {
@@ -318,6 +338,7 @@ namespace PurePower
         std::wstring m_label;
         std::wstring m_value;
         std::wstring m_sample;
+        EnergyHistory& m_history;
     };
 
     class PowerPlugin : public ITMPlugin
@@ -342,11 +363,13 @@ namespace PurePower
         {
             double cpu = 0.0;
             double gpu = 0.0;
-            const bool cpuOk = m_cpu.Read(cpu);
+            bool cpuCoversPreviousTick = false;
+            const bool cpuOk = m_cpu.Read(cpu, cpuCoversPreviousTick);
             const bool gpuOk = m_gpu.Read(gpu);
             m_cpuItem.Set(cpu, cpuOk);
             m_gpuItem.Set(gpu, gpuOk);
             Publish(cpu, gpu, cpuOk, gpuOk);
+            m_history.Record(CurrentTime(), cpu, gpu, cpuCoversPreviousTick, gpuOk);
         }
 
         const wchar_t* GetInfo(PluginInfoIndex index) override
@@ -354,11 +377,11 @@ namespace PurePower
             switch (index)
             {
             case TMI_NAME: return L"Pure CPU/GPU Power";
-            case TMI_DESCRIPTION: return L"Standalone power plugin. Does not replace TrafficMonitor files.";
+            case TMI_DESCRIPTION: return L"CPU/GPU 功耗和历史用电量，右键功耗项目打开统计。";
             case TMI_AUTHOR: return L"Codex";
             case TMI_COPYRIGHT: return L"Copyright (C) 2026";
-            case TMI_VERSION: return L"2.0.0-test1";
-            case TMI_URL: return L"https://github.com/zhongyang219/TrafficMonitor";
+            case TMI_VERSION: return L"2.0.0";
+            case TMI_URL: return L"https://github.com/sorry-every/TrafficMonitor-Power-Monitor-Plugin";
             default: return L"";
             }
         }
@@ -372,8 +395,11 @@ namespace PurePower
             return m_tooltip.c_str();
         }
 
-        void OnExtenedInfo(ExtendedInfoIndex, const wchar_t*) override {}
-        void OnInitialize(ITrafficMonitor*) override {}
+        void OnExtenedInfo(ExtendedInfoIndex index, const wchar_t* data) override
+        {
+            if (index == EI_CONFIG_DIR)
+                m_history.SetDirectory(data);
+        }
 
     private:
         void Publish(double cpu, double gpu, bool cpuOk, bool gpuOk)
@@ -403,8 +429,9 @@ namespace PurePower
 
         IntelRaplReader m_cpu;
         AmdAdlReader m_gpu;
-        PowerItem m_cpuItem{ L"PurePowerPlugin.CpuPower", L"CPU Power", L"CPU: " };
-        PowerItem m_gpuItem{ L"PurePowerPlugin.GpuPower", L"GPU Power", L"GPU: " };
+        EnergyHistory m_history;
+        PowerItem m_cpuItem{ L"PurePowerPlugin.CpuPower", L"CPU Power", L"CPU: ", m_history };
+        PowerItem m_gpuItem{ L"PurePowerPlugin.GpuPower", L"GPU Power", L"GPU: ", m_history };
         std::wstring m_tooltip;
         HANDLE m_mapping{};
         StatusBlock* m_status{};
